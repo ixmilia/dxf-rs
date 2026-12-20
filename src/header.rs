@@ -4,8 +4,33 @@ use crate::code_pair_put_back::CodePairPutBack;
 use crate::enums::*;
 use crate::helper_functions::*;
 use crate::{CodePair, DxfError, DxfResult};
+use time::{OffsetDateTime, UtcDateTime};
 
 pub use crate::generated::header::*;
+
+// Largest DXF serial date (Julian day 5,373,484) that maps to a valid `time`
+// Unix timestamp.  `as_datetime_local` and `as_datetime_utc` panic above this.
+const MAX_HEADER_DATE: f64 = 5_373_484.0;
+
+fn checked_header_date(pair: &CodePair) -> DxfResult<f64> {
+    let value = pair.assert_f64()?;
+    if !value.is_finite() || value > MAX_HEADER_DATE {
+        return Err(DxfError::ParseError(pair.offset));
+    }
+    // dates before the DXF epoch clamp to the epoch, as `as_datetime_local` does
+    if value <= 0.0 {
+        return Ok(0.0);
+    }
+    Ok(value)
+}
+
+pub(crate) fn read_datetime_local(pair: &CodePair) -> DxfResult<OffsetDateTime> {
+    Ok(as_datetime_local(checked_header_date(pair)?))
+}
+
+pub(crate) fn read_datetime_utc(pair: &CodePair) -> DxfResult<UtcDateTime> {
+    Ok(as_datetime_utc(checked_header_date(pair)?))
+}
 
 impl Header {
     /// Ensure all values are valid.
@@ -397,5 +422,35 @@ mod tests {
             &drawing,
             vec![CodePair::new_str(9, "$HIDETEXT"), CodePair::new_i16(290, 0)],
         );
+    }
+
+    #[test]
+    fn out_of_range_header_date_is_an_error() {
+        for variable in ["$TDCREATE", "$TDUCREATE", "$TDUPDATE", "$TDUUPDATE"] {
+            let file = format!(
+                "0\nSECTION\n2\nHEADER\n9\n{variable}\n40\n99999999999.0\n0\nENDSEC\n0\nEOF\n"
+            );
+            let result = Drawing::load(&mut file.as_bytes());
+            assert!(
+                result.is_err(),
+                "{variable} out of range should return an error"
+            );
+        }
+    }
+
+    #[test]
+    fn non_finite_header_date_is_an_error() {
+        for value in ["NaN", "inf", "-inf"] {
+            for variable in ["$TDCREATE", "$TDUCREATE", "$TDUPDATE", "$TDUUPDATE"] {
+                let file = format!(
+                    "0\nSECTION\n2\nHEADER\n9\n{variable}\n40\n{value}\n0\nENDSEC\n0\nEOF\n"
+                );
+                let result = Drawing::load(&mut file.as_bytes());
+                assert!(
+                    result.is_err(),
+                    "{variable} with {value} should return an error"
+                );
+            }
+        }
     }
 }
