@@ -419,6 +419,52 @@ fn read_dxb_after_writing() {
 }
 
 #[test]
+fn write_dxb_entities_when_drawing_has_blocks() {
+    let mut drawing = Drawing::new();
+    drawing.add_block(Block::default());
+    let line = Line::new(Point::new(1.0, 2.0, 3.0), Point::new(4.0, 5.0, 6.0));
+    drawing.add_entity(Entity::new(EntityType::Line(line)));
+
+    let drawing = round_trip_dxb(&drawing);
+    assert_eq!(0, drawing.blocks().count());
+    let entities = drawing.entities().collect::<Vec<_>>();
+    assert_eq!(1, entities.len());
+    match entities[0].specific {
+        EntityType::Line(ref line) => {
+            assert_eq!(Point::new(1.0, 2.0, 3.0), line.p1);
+            assert_eq!(Point::new(4.0, 5.0, 6.0), line.p2);
+        }
+        _ => panic!("expected a line"),
+    }
+}
+
+#[test]
+fn write_dxb_block_when_drawing_has_no_entities() {
+    let mut block = Block {
+        base_point: Point::new(1.5, 2.5, 0.0),
+        ..Default::default()
+    };
+    let line = Line::new(Point::new(1.0, 2.0, 3.0), Point::new(4.0, 5.0, 6.0));
+    block.entities.push(Entity::new(EntityType::Line(line)));
+    let mut drawing = Drawing::new();
+    drawing.add_block(block);
+
+    let drawing = round_trip_dxb(&drawing);
+    assert_eq!(0, drawing.entities().count());
+    let blocks = drawing.blocks().collect::<Vec<_>>();
+    assert_eq!(1, blocks.len());
+    assert_eq!(Point::new(1.5, 2.5, 0.0), blocks[0].base_point);
+    assert_eq!(1, blocks[0].entities.len());
+}
+
+fn round_trip_dxb(drawing: &Drawing) -> Drawing {
+    let mut buf = Cursor::new(vec![]);
+    drawing.save_dxb(&mut buf).ok().unwrap();
+    buf.seek(SeekFrom::Start(0)).ok().unwrap();
+    unwrap_drawing(Drawing::load(&mut buf))
+}
+
+#[test]
 fn dont_write_utf8_bom() {
     let drawing = Drawing::new();
     let mut buf = Cursor::new(vec![]);
