@@ -196,39 +196,26 @@ pub(crate) fn escape_unicode_to_ascii(val: &str) -> String {
 
 pub(crate) fn un_escape_ascii_to_unicode(val: &str) -> String {
     let mut result = String::from("");
-    let mut seq = String::from("");
-    let mut in_escape_sequence = false;
-    let mut sequence_start = 0;
+    let mut rest = val;
 
-    for (i, c) in val.chars().enumerate() {
-        if !in_escape_sequence {
-            if c == '\\' {
-                in_escape_sequence = true;
-                sequence_start = i;
-                seq.clear();
-                seq.push(c);
-            } else {
-                result.push(c);
-            }
+    while let Some(start) = rest.find("\\U+") {
+        result.push_str(&rest[..start]);
+        let sequence = &rest[start..];
+        if let Some(code_str) = sequence.get(3..7) {
+            let decoded = match u32::from_str_radix(code_str, 16) {
+                Ok(code) => std::char::from_u32(code).unwrap_or('?'),
+                Err(_) => '?',
+            };
+            result.push(decoded);
+            rest = &sequence[7..];
         } else {
-            seq.push(c);
-            if i == sequence_start + 6 {
-                in_escape_sequence = false;
-                if let Some(code_str) = seq.strip_prefix("\\U+") {
-                    let decoded = match u32::from_str_radix(code_str, 16) {
-                        Ok(code) => std::char::from_u32(code).unwrap_or('?'),
-                        Err(_) => '?',
-                    };
-                    result.push(decoded);
-                } else {
-                    result.push_str(&seq);
-                }
-
-                seq.clear();
-            }
+            // incomplete escape sequence, just keep the text
+            result.push_str(&sequence[..3]);
+            rest = &sequence[3..];
         }
     }
 
+    result.push_str(rest);
     result
 }
 
@@ -289,6 +276,19 @@ mod tests {
 
         // value is entire string
         assert_eq!("你好", un_escape_ascii_to_unicode("\\U+4F60\\U+597D"));
+    }
+
+    #[test]
+    fn test_ascii_unescape_keeps_other_backslashes() {
+        // near the end of the string
+        assert_eq!("line 1\\Pend", un_escape_ascii_to_unicode("line 1\\Pend"));
+        assert_eq!("C:\\", un_escape_ascii_to_unicode("C:\\"));
+
+        // directly before an escape sequence
+        assert_eq!("\\Pè", un_escape_ascii_to_unicode("\\P\\U+00E8"));
+
+        // incomplete escape sequence
+        assert_eq!("a\\U+00", un_escape_ascii_to_unicode("a\\U+00"));
     }
 
     #[test]
