@@ -1790,6 +1790,24 @@ mod tests {
     }
 
     #[test]
+    fn write_common_entity_fields_with_default_transparency() {
+        let mut drawing = Drawing::new();
+        drawing.header.version = AcadVersion::R2004;
+        drawing.add_entity(Entity::new(EntityType::Line(Default::default())));
+        assert_not_contains_pairs(&drawing, vec![CodePair::new_i32(440, 0)]);
+    }
+
+    #[test]
+    fn write_common_entity_fields_with_set_transparency() {
+        let mut drawing = Drawing::new();
+        drawing.header.version = AcadVersion::R2004;
+        let mut ent = Entity::new(EntityType::Line(Default::default()));
+        ent.common.transparency = 0x0200_007F; // 50%
+        drawing.add_entity(ent);
+        assert_contains_pairs(&drawing, vec![CodePair::new_i32(440, 0x0200_007F)]);
+    }
+
+    #[test]
     fn write_specific_entity_fields() {
         let mut drawing = Drawing::new();
         drawing.header.version = AcadVersion::R13;
