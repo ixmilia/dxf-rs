@@ -452,6 +452,15 @@ fn write_unicode_as_utf8() {
 }
 
 #[test]
+fn round_trip_text_with_backslash() {
+    let mut drawing = Drawing::new();
+    drawing.header.version = AcadVersion::R2004;
+    drawing.header.project_name = String::from("C:\\dwg");
+    let round_tripped = parse_drawing(&to_test_string(&drawing));
+    assert_eq!("C:\\dwg", round_tripped.header.project_name);
+}
+
+#[test]
 fn write_binary_file() {
     for version in &[AcadVersion::R12, AcadVersion::R13] {
         println!("checking version {version:?}");
