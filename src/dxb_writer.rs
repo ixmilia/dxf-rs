@@ -23,7 +23,12 @@ impl<T: Write> DxbWriter<T> {
         self.writer.write_u8(0x1A)?;
         self.writer.write_u8(0x00)?;
 
-        let writing_block = drawing.entities().any(|_| true) && drawing.blocks().any(|_| true);
+        // force all numbers to be floats
+        self.write_item_type(DxbItemType::NumberMode)?;
+        self.write_w(1)?;
+
+        // a DXB file contains either loose entities or a single block
+        let writing_block = !drawing.entities().any(|_| true) && drawing.blocks().any(|_| true);
         if writing_block {
             // write block header
             self.write_item_type(DxbItemType::BlockBase)?;
@@ -31,10 +36,6 @@ impl<T: Write> DxbWriter<T> {
             self.write_n(block.base_point.x)?;
             self.write_n(block.base_point.y)?;
         }
-
-        // force all numbers to be floats
-        self.write_item_type(DxbItemType::NumberMode)?;
-        self.write_w(1)?;
 
         // write color
         let mut last_color = 0i16;
