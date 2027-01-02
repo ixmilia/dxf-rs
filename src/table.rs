@@ -466,4 +466,150 @@ mod tests {
         drawing.header.version = AcadVersion::R13;
         assert_contains_pairs(&drawing, vec![CodePair::new_str(0, "BLOCK_RECORD")]);
     }
+
+    /// Gets the handle of each written table, every other written handle, and `$HANDSEED`.
+    fn written_handles(drawing: &Drawing) -> (Vec<Option<u64>>, Vec<u64>, u64) {
+        let pairs = drawing.code_pairs().unwrap();
+        let handle_at = |i: usize| match &pairs[i] {
+            CodePair {
+                code: 5,
+                value: CodePairValue::Str(s),
+                ..
+            } => Some(u64::from_str_radix(s, 16).unwrap()),
+            _ => None,
+        };
+        let position = |pair| pairs.iter().position(|p| *p == pair).unwrap();
+        let hand_seed = handle_at(position(CodePair::new_str(9, "$HANDSEED")) + 1).unwrap();
+        let mut tables = vec![];
+        let mut others = vec![];
+        for i in position(CodePair::new_str(2, "TABLES"))..pairs.len() {
+            // a table starts with 0/TABLE, 2/<name>, 5/<handle>
+            if pairs[i] == CodePair::new_str(0, "TABLE") {
+                tables.push(handle_at(i + 2));
+            } else if i < 2 || pairs[i - 2] != CodePair::new_str(0, "TABLE") {
+                others.extend(handle_at(i));
+            }
+        }
+        (tables, others, hand_seed)
+    }
+
+    fn assert_table_handles_are_valid(drawing: &Drawing) {
+        let (tables, mut handles, hand_seed) = written_handles(drawing);
+        let largest_handle = *handles.iter().max().unwrap();
+        assert!(!tables.is_empty());
+        for handle in tables {
+            let handle = handle.expect("table without a handle");
+            assert!(handle > largest_handle);
+            handles.push(handle);
+        }
+        let count = handles.len();
+        handles.sort_unstable();
+        handles.dedup();
+        assert_eq!(count, handles.len(), "handles must be unique");
+        assert_ne!(0, handles[0]);
+        assert!(*handles.last().unwrap() < hand_seed);
+    }
+
+    #[test]
+    fn table_handles_are_written_on_r13_and_later() {
+        for version in [AcadVersion::R13, AcadVersion::R2000, AcadVersion::R2013] {
+            let mut drawing = Drawing::new();
+            drawing.header.version = version;
+            drawing.add_entity(Entity::new(EntityType::Circle(Default::default())));
+            assert_table_handles_are_valid(&drawing);
+        }
+    }
+
+    #[test]
+    fn table_handles_are_valid_after_round_trip() {
+        let mut drawing = Drawing::new();
+        drawing.header.version = AcadVersion::R2013;
+        let drawing = parse_drawing(&to_test_string(&drawing));
+        assert_table_handles_are_valid(&drawing);
+    }
+
+    #[test]
+    fn table_handles_are_unique_when_handseed_is_too_low() {
+        let mut drawing = Drawing::new();
+        drawing.header.version = AcadVersion::R2013;
+        drawing.header.next_available_handle = Handle(1);
+        assert_table_handles_are_valid(&drawing);
+    }
+
+    #[test]
+    fn table_handles_ignore_unassigned_vertex_handles() {
+        // vertices of a polyline that's read inside of a block keep `AUTO_REPLACE_HANDLE`
+        let mut drawing = from_section(
+            "BLOCKS",
+            vec![
+                CodePair::new_str(0, "BLOCK"),
+                CodePair::new_str(2, "block-name"),
+                CodePair::new_str(0, "POLYLINE"),
+                CodePair::new_str(0, "VERTEX"),
+                CodePair::new_str(0, "SEQEND"),
+                CodePair::new_str(0, "ENDBLK"),
+            ],
+        );
+        drawing.header.version = AcadVersion::R2013;
+        let (tables, others, hand_seed) = written_handles(&drawing);
+        assert!(others.contains(&u64::MAX));
+        assert!(!tables.is_empty());
+        for handle in tables {
+            assert!(handle.expect("table without a handle") < hand_seed);
+        }
+    }
+
+    #[test]
+    fn table_handles_are_written_when_just_enough_are_left() {
+        let mut drawing = Drawing::new();
+        drawing.header.version = AcadVersion::R2013;
+        let (tables, _, _) = written_handles(&drawing);
+        let first_handle = u64::MAX - 1 - tables.len() as u64;
+        drawing.header.next_available_handle = Handle(first_handle);
+        assert_table_handles_are_valid(&drawing);
+
+        // the written file can be read again and added to
+        let mut drawing = parse_drawing(&to_test_string(&drawing));
+        assert_eq!(Handle(u64::MAX - 1), drawing.header.next_available_handle);
+        drawing.add_entity(Entity::new(EntityType::Circle(Default::default())));
+    }
+
+    #[test]
+    fn table_handles_are_not_written_when_too_few_are_left() {
+        // from `$HANDSEED`
+        let mut drawing = Drawing::new();
+        drawing.header.version = AcadVersion::R2013;
+        drawing.header.next_available_handle = Handle(u64::MAX);
+        let (tables, _, hand_seed) = written_handles(&drawing);
+        assert!(!tables.is_empty());
+        assert!(tables.iter().all(|handle| handle.is_none()));
+        assert_eq!(u64::MAX, hand_seed);
+
+        // one too few, because the next available handle can't be `AUTO_REPLACE_HANDLE`
+        let first_handle = u64::MAX - tables.len() as u64;
+        drawing.header.next_available_handle = Handle(first_handle);
+        let (tables, _, hand_seed) = written_handles(&drawing);
+        assert!(tables.iter().all(|handle| handle.is_none()));
+        assert_eq!(first_handle, hand_seed);
+
+        // from an item
+        let mut drawing = Drawing::new();
+        drawing.header.version = AcadVersion::R2013;
+        let expected_hand_seed = drawing.header.next_available_handle.0;
+        drawing.layers_mut().next().unwrap().handle = Handle(u64::MAX - 1);
+        let (tables, _, hand_seed) = written_handles(&drawing);
+        assert!(!tables.is_empty());
+        assert!(tables.iter().all(|handle| handle.is_none()));
+        assert_eq!(expected_hand_seed, hand_seed);
+    }
+
+    #[test]
+    fn table_handles_are_not_written_on_r12_without_handles() {
+        let mut drawing = Drawing::new();
+        drawing.header.version = AcadVersion::R12;
+        drawing.header.handles_enabled = false;
+        let (tables, _, _) = written_handles(&drawing);
+        assert!(!tables.is_empty());
+        assert!(tables.iter().all(|handle| handle.is_none()));
+    }
 }

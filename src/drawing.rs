@@ -176,16 +176,57 @@ impl Drawing {
     /// Gets all code pairs that will be written.
     pub(crate) fn code_pairs(&self) -> DxfResult<Vec<CodePair>> {
         let write_handles = self.header.version >= AcadVersion::R13 || self.header.handles_enabled;
+        let mut body = Vec::new();
+        self.add_classes_pairs(&mut body);
+        self.add_tables_pairs(&mut body, write_handles);
+        self.add_blocks_pairs(&mut body, write_handles);
+        self.add_entities_pairs(&mut body, write_handles);
+        self.add_objects_pairs(&mut body);
+        self.add_thumbnail_pairs(&mut body)?;
+        body.push(CodePair::new_str(0, "EOF"));
+
+        // the header is generated last because `$HANDSEED` has to account for the table handles
+        let mut header = self.header.clone();
+        if header.version >= AcadVersion::R13 {
+            header.next_available_handle =
+                Drawing::assign_table_handles(&mut body, header.next_available_handle);
+        }
         let mut pairs = Vec::new();
-        self.header.add_code_pairs(&mut pairs);
-        self.add_classes_pairs(&mut pairs);
-        self.add_tables_pairs(&mut pairs, write_handles);
-        self.add_blocks_pairs(&mut pairs, write_handles);
-        self.add_entities_pairs(&mut pairs, write_handles);
-        self.add_objects_pairs(&mut pairs);
-        self.add_thumbnail_pairs(&mut pairs)?;
-        pairs.push(CodePair::new_str(0, "EOF"));
+        header.add_code_pairs(&mut pairs);
+        pairs.append(&mut body);
         Ok(pairs)
+    }
+    /// Adds a handle to each written table and returns the next available handle.
+    ///
+    /// The drawing doesn't store table handles, so they're assigned on every write.  They start
+    /// after the largest handle being written, because `$HANDSEED` can be missing or too low in a
+    /// file that was read, and a duplicate handle can make the written file unreadable.
+    fn assign_table_handles(pairs: &mut Vec<CodePair>, next_handle: Handle) -> Handle {
+        let largest_handle = pairs
+            .iter()
+            .filter(|pair| pair.code == 5)
+            .filter_map(|pair| pair.as_handle().ok())
+            // still set on vertices and attributes that were read inside of a block
+            .filter(|handle| *handle != AUTO_REPLACE_HANDLE)
+            .map(|handle| handle.0)
+            .max()
+            .unwrap_or(0);
+        let first_handle = next_handle.0.max(largest_handle + 1);
+        let table_start = CodePair::new_str(0, "TABLE");
+        let tables: Vec<usize> = (0..pairs.len())
+            .filter(|&i| pairs[i] == table_start)
+            .collect();
+        let new_next_handle = match first_handle.checked_add(tables.len() as u64) {
+            Some(handle) if handle < AUTO_REPLACE_HANDLE.0 => handle,
+            // not enough handles left, so the tables are written without one
+            _ => return next_handle,
+        };
+        // the handle follows 0/TABLE, 2/<table type>; going backwards keeps the indices valid
+        for (offset, i) in tables.iter().enumerate().rev() {
+            let handle = Handle(first_handle + offset as u64);
+            pairs.insert(i + 2, CodePair::new_string(5, &handle.as_string()));
+        }
+        Handle(new_next_handle)
     }
     fn save_internal<T>(&self, writer: &mut T, as_ascii: bool) -> DxfResult<()>
     where
