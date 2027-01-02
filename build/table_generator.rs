@@ -390,11 +390,7 @@ fn generate_table_writer(fun: &mut String, element: &Element) {
             type_string = attr(table, "TypeString")
         ));
 
-        // TODO: assign and write table handles
-        // fun.push_str("    if write_handles {\n");
-        // fun.push_str("        pairs.push(CodePair::new_str(5, \"0\"));\n");
-        // fun.push_str("    }\n");
-        // fun.push_str("\n");
+        // the table's handle is added by `Drawing::assign_table_handles()`
 
         let item_type = name(table_item);
 
